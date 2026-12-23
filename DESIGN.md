@@ -405,11 +405,17 @@ Node and an exporter never disagree on a rule.
 `mxlMonitoringPoll` judges, on the counts of the last one to two seconds:
 since the start of the window before the current one, a window being one
 second, the span `delivering` already uses. A fault is seen at the next poll,
-and a share is always one of at least a second: judged since the start of the
+and a share is one of at least a second: judged since the start of the
 current window alone, one grain lost just after it started would be a large
 share of the few grains read by then. Where polls are further apart than a
 window, each judges what was counted since the last one. What was counted
 before the first poll belongs to the first judgement.
+
+Two cases fall short of a second: the first second after a flow is connected,
+which a reporting delay of a second or more hides, and a clock stepped
+forward, which ends a window early. A clock stepped by more than a second
+between a flow's last data and the poll also makes it look stopped, and the
+reporting delay holds that as it does any fault.
 
 A domain those counts do not decide, reported unchanged, keeps the status the
 core last judged for it. A change of target starts over from the counts at that
@@ -456,7 +462,9 @@ This needs the fill recorded as `input_late` only. The writer wrappers record
 every valid commit as `ok`, so a fill committed through them and recorded as
 `input_late` too counts as both, and a sender without any input reads
 PartiallyHealthy, as if some had arrived. No commit latency is observed for
-`input_late`, which such a sender would otherwise measure twice.
+`input_late`, which such a sender would otherwise measure twice. Counted as
+both, late input makes at most half of the writes, so an `inputLate` limit of
+0.5 or more tolerates having no input at all.
 
 ### Reporting delay
 
@@ -467,7 +475,8 @@ at once and hold anything worse back for the same time, since a flow is
 expected to be unstable while it starts. The core applies both to the health,
 with `statusReportingDelayNs` in the configuration, 0 meaning 3 s; a flow
 is activated when it is first judged and when its target changes.
-Disconnecting is reported at once.
+Both a disconnect and a new target are reported at once, without waiting for
+a poll.
 
 Delaying the worst of the domains gives what the worst of the delayed domains
 would: either is the worst status any domain had within the delay.

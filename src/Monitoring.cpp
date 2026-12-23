@@ -159,6 +159,12 @@ namespace mxl::monitoring
         }
         out.opens = opens.load(Relaxed);
         out.accessLosses = accessLosses.load(Relaxed);
+        // Before the reads and writes, which are counted first: a missing grain
+        // is then never seen without the read it was.
+        for (std::size_t c = 0; c < essence.size(); ++c)
+        {
+            out.essence[c] = essence[c].load(std::memory_order_acquire);
+        }
         for (std::size_t r = 0; r < reads.size(); ++r)
         {
             out.reads[r] = reads[r].load(Relaxed);
@@ -166,10 +172,6 @@ namespace mxl::monitoring
         for (std::size_t w = 0; w < writes.size(); ++w)
         {
             out.writes[w] = writes[w].load(Relaxed);
-        }
-        for (std::size_t c = 0; c < essence.size(); ++c)
-        {
-            out.essence[c] = essence[c].load(Relaxed);
         }
         out.skipped = skipped.load(Relaxed);
         out.stalls = stalls.load(Relaxed);
@@ -798,7 +800,10 @@ extern "C"
         f->writeStatus[outcome].store(status, Relaxed);
         f->error(status, index, now);
         occur(f->writes[outcome], count);
-        if (outcome == MXL_MONITORING_WRITE_INPUT_LATE && status == MXL_STATUS_OK)
+        // A sender may still miss input after its flow was disconnected; only a
+        // new target connects it again.
+        if (outcome == MXL_MONITORING_WRITE_INPUT_LATE && status == MXL_STATUS_OK &&
+            f->access.load(Relaxed) != MXL_MONITORING_ACCESS_DISCONNECTED)
         {
             f->moved(index, now);
         }

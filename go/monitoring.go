@@ -331,7 +331,9 @@ func (f *Flow) RecordWrite(err error, index, count uint64) {
 }
 
 // RecordWriteOutcome records WriteInputLate or WriteOutOfSpace, which no
-// libmxl status carries.
+// libmxl status carries. WriteInputLate with a nil err says a fill was committed
+// in place of the input, so data moved and the flow is open; for input dropped
+// with nothing committed, pass an error.
 func (f *Flow) RecordWriteOutcome(outcome Write, err error, index, count uint64) {
 	if f == nil {
 		return

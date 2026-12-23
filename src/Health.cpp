@@ -53,6 +53,13 @@ namespace mxl::monitoring
         health.started = true;
         health.stream = MXL_MONITORING_BCP008_HEALTHY;
         health.active = false;
+        // Reported at once, unless nothing was judged yet.
+        auto const next = target.empty() ? MXL_MONITORING_HEALTH_INACTIVE : MXL_MONITORING_HEALTH_HEALTHY;
+        if (health.changedNs != 0 && next != health.health)
+        {
+            health.health = next;
+            health.changedNs = at;
+        }
     }
 
     void Flow::judge(std::uint64_t at)

@@ -285,3 +285,41 @@ TEST_CASE("A clock set back does not hold a flow unhealthy until it catches up",
     run(context, 6 * Second, reading(flow));
     CHECK(health(context) == "healthy");
 }
+
+TEST_CASE("A flow connected in place of another gets its own time to settle", "[health]")
+{
+    auto context = Context{};
+    auto const flow = context.open();
+    run(context, 5 * Second, reading(flow));
+    REQUIRE(mxlMonitoringSetFlowTarget(flow, "another") == MXL_STATUS_OK);
+    run(context, 2900 * Ms, idle);
+    CHECK(health(context) == "healthy");
+    run(context, 300 * Ms, idle);
+    CHECK(health(context) == "unhealthy");
+}
+
+TEST_CASE("A change of target shows without a poll", "[health]")
+{
+    auto context = Context{};
+    auto const flow = context.open();
+    run(context, 5 * Second, idle);
+    REQUIRE(health(context) == "unhealthy");
+    context.now += Ms;
+    REQUIRE(mxlMonitoringSetFlowTarget(flow, "") == MXL_STATUS_OK);
+    CHECK(health(context) == "inactive");
+    CHECK(context.snapshot().healthChangedNs == context.now);
+    REQUIRE(mxlMonitoringSetFlowTarget(flow, FlowId) == MXL_STATUS_OK);
+    CHECK(health(context) == "healthy");
+}
+
+TEST_CASE("A disconnected sender that still misses input stays inactive", "[health]")
+{
+    auto context = Context{};
+    auto const flow = context.open(MXL_MONITORING_ROLE_WRITER);
+    run(context, 5 * Second, writing(flow));
+    REQUIRE(mxlMonitoringSetFlowTarget(flow, "") == MXL_STATUS_OK);
+    filling(flow)(context.dueIndex());
+    run(context, 5 * Second, idle);
+    CHECK(context.snapshot().access == MXL_MONITORING_ACCESS_DISCONNECTED);
+    CHECK(health(context) == "inactive");
+}

@@ -145,7 +145,9 @@ extern "C"
         // latency, so an OK read of many samples is one read.
         double late;
         // Writer: input_late, of the grains or samples counted ok or
-        // input_late.
+        // input_late. A fill recorded as both, as one committed through the
+        // writer wrappers is, makes at most half: a limit of 0.5 or more then
+        // tolerates having no input at all.
         double inputLate;
     } mxlMonitoringLimits;
 
@@ -277,8 +279,9 @@ extern "C"
     // input: data moved and the flow is open, as for an OK write, but no
     // commit latency is observed. Call it after the commit succeeded. A sender
     // that records its fills only this way, not also as OK writes, has an
-    // unhealthy essence while no input arrives at all. In every other case
-    // access does not change.
+    // unhealthy essence while no input arrives at all. For input dropped with
+    // nothing committed, pass another status. In every other case, and on a
+    // disconnected flow, access does not change.
     void mxlMonitoringRecordWriteOutcome(mxlMonitoringFlow flow, mxlMonitoringWrite outcome, mxlStatus status, uint64_t index, uint64_t count);
 
     // Input found wrong before writing. Counted as INVALID_INPUT.
@@ -376,7 +379,7 @@ extern "C"
         // The worst status of mxlMonitoringBcp008GetStatuses, judged by
         // mxlMonitoringPoll on what was counted in the last one to two
         // seconds, or since the last poll if that is longer, and reported with
-        // statusReportingDelayNs.
+        // statusReportingDelayNs. A change of target changes it at once.
         mxlMonitoringHealth health;
         // When health last changed; 0 before the first poll, while nothing has
         // judged the flow and health says nothing.
