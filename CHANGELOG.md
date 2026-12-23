@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.7.0](https://github.com/marquies/libmxl-monitoring/compare/v0.6.0...v0.7.0) (2026-12-23)
+
+
+### ⚠ BREAKING CHANGES
+
+* renamed, old -> new. Header: mxl-monitoring/content.h -> mxl-monitoring/essence.h. Type: mxlMonitoringContent -> mxlMonitoringEssence. Constants: MXL_MONITORING_CONTENT_WRONG_FORMAT, _WRONG_RESOLUTION, _WRONG_RATE, _WRONG_SIZE, _MISSING, _INVALID, _INCOMPLETE, _ILLEGAL_VALUES, _COUNT -> MXL_MONITORING_ESSENCE_ with the same suffixes; MXL_MONITORING_READ_INVALID_CONTENT -> MXL_MONITORING_READ_INVALID_ESSENCE. Functions: mxlMonitoringContentName -> mxlMonitoringEssenceName, mxlMonitoringRecordReadContent -> mxlMonitoringRecordReadEssence, mxlMonitoringRecordWriteContent -> mxlMonitoringRecordWriteEssence. Fields: mxlMonitoringFlowSnapshot.content -> essence, mxlMonitoringFlowSnapshot.losses -> accessLosses, mxlMonitoringEvent.content -> essence. Go: Content -> Essence; ContentWrongFormat, ContentWrongResolution, ContentWrongRate, ContentWrongSize, ContentMissing, ContentInvalid, ContentIncomplete, ContentIllegalValues, ContentCount -> Essence with the same suffixes; ReadInvalidContent -> ReadInvalidEssence; Flow.RecordReadContent -> Flow.RecordReadEssence; Flow.RecordWriteContent -> Flow.RecordWriteEssence; Snapshot.Content -> Snapshot.Essence; Snapshot.Losses -> Snapshot.AccessLosses. Read outcome name and OTLP mxl.read.result value: invalid_content -> invalid_essence. OTLP attribute: mxl.content.issue -> mxl.essence.issue. OTLP metric: mxl.flow.reopens (unit {open}) -> mxl.flow.access.losses (unit {loss}). Prometheus metric: <prefix>_lost_total -> <prefix>_access_losses_total, e.g. mxl_reader_lost_total -> mxl_reader_access_losses_total and mxl_writer_lost_total -> mxl_writer_access_losses_total. Prometheus prefixes: mxl_gateway_source -> mxl_replication_source, mxl_gateway_target -> mxl_replication_target. Prometheus result values of mxl_writer_writes_total and mxl_replication_target_writes_total: permission_error -> permission_denied, other_error -> write_error. Prometheus result values of mxl_replication_source_reads_total: permission_error -> permission_denied, other_error -> read_error; missing, invalid, incomplete, wrong_size, wrong_format, illegal_values -> invalid_essence, with the issue in the new mxl_replication_source_invalid_essence_total{issue}, where wrong_format no longer includes wrong_resolution and wrong_rate. Prometheus reason values of open_failures_total for mxl_writer and both replication prefixes: domain -> domain_unavailable, not_found -> flow_not_found, permission -> permission_denied, other -> flow_invalid and other, counted apart.
+
+### Features
+
+* name essence, access losses and exporter values consistently ([c69249d](https://github.com/marquies/libmxl-monitoring/commit/c69249d0dccbb5a158337c6cb77f8670541b93d4))
+
 ## [0.6.0](https://github.com/marquies/libmxl-monitoring/compare/v0.5.0...v0.6.0) (2026-11-01)
 
 
