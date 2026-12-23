@@ -132,6 +132,23 @@ extern "C"
     mxlMonitoringRead mxlMonitoringClassifyRead(mxlStatus status);
     mxlMonitoringWrite mxlMonitoringClassifyWrite(mxlStatus status);
 
+    // How much of a fault a flow's health tolerates, as a share from 0 to 1 of
+    // what was judged. A share at or below its limit judges as none; 0
+    // tolerates nothing, which is the BCP-008 judgement as it is.
+    typedef struct mxlMonitoringLimits_t
+    {
+        // Reader: skipped and missing, of the grains or samples due: read,
+        // missing or skipped.
+        double lost;
+        // Reader: too_early past the grace, of the reads that returned data or
+        // were too early. Reads that returned data are those with an arrival
+        // latency, so an OK read of many samples is one read.
+        double late;
+        // Writer: input_late, of the grains or samples counted ok or
+        // input_late.
+        double inputLate;
+    } mxlMonitoringLimits;
+
     typedef struct mxlMonitoringConfig_t
     {
         uint32_t version; // 1
@@ -150,6 +167,15 @@ extern "C"
         // thread at once.
         uint64_t (*now)(void* user);
         void* nowUser;
+
+        // For the health in a snapshot. MXL_ERR_INVALID_ARG for a limit
+        // outside 0 to 1.
+        mxlMonitoringLimits limits;
+        // How long a flow's health must have been better before the better one
+        // is reported, and how long after it was connected a worse one than
+        // Healthy is held back: statusReportingDelay of BCP-008-01 and
+        // BCP-008-02. 0 means 3 s.
+        uint64_t statusReportingDelayNs;
     } mxlMonitoringConfig;
 
     // config may be NULL for the defaults.
@@ -245,7 +271,14 @@ extern "C"
     // The two write outcomes no libmxl status carries, counted in units:
     // INPUT_LATE for the grains or samples whose input missed their deadline,
     // OUT_OF_SPACE from ENOSPC (count 1 for one failed attempt). Any other
-    // outcome is ignored. Access does not change.
+    // outcome is ignored.
+    //
+    // INPUT_LATE with MXL_STATUS_OK says a fill was committed in place of the
+    // input: data moved and the flow is open, as for an OK write, but no
+    // commit latency is observed. Call it after the commit succeeded. A sender
+    // that records its fills only this way, not also as OK writes, has an
+    // unhealthy essence while no input arrives at all. In every other case
+    // access does not change.
     void mxlMonitoringRecordWriteOutcome(mxlMonitoringFlow flow, mxlMonitoringWrite outcome, mxlStatus status, uint64_t index, uint64_t count);
 
     // Input found wrong before writing. Counted as INVALID_INPUT.
@@ -274,9 +307,23 @@ extern "C"
 
 #define MXL_MONITORING_TEXT 256
 
+    // A flow's health, as BCP-008-01 and BCP-008-02 derive overallStatus and
+    // with their values.
+    typedef enum mxlMonitoringHealth
+    {
+        MXL_MONITORING_HEALTH_INACTIVE, // disconnected
+        MXL_MONITORING_HEALTH_HEALTHY,
+        MXL_MONITORING_HEALTH_PARTIALLY_HEALTHY,
+        MXL_MONITORING_HEALTH_UNHEALTHY,
+        MXL_MONITORING_HEALTH_COUNT,
+    } mxlMonitoringHealth;
+
+    // inactive, healthy, partially_healthy, unhealthy.
+    char const* mxlMonitoringHealthName(mxlMonitoringHealth health);
+
     typedef struct mxlMonitoringFlowSnapshot_t
     {
-        uint32_t version; // 2
+        uint32_t version; // 3
         uint32_t size;    // sizeof(mxlMonitoringFlowSnapshot)
 
         char flowId[MXL_MONITORING_ID];
@@ -325,6 +372,15 @@ extern "C"
         int64_t ageNs;
         // Open, and data moved within the last second.
         bool delivering;
+
+        // The worst status of mxlMonitoringBcp008GetStatuses, judged by
+        // mxlMonitoringPoll on what was counted in the last one to two
+        // seconds, or since the last poll if that is longer, and reported with
+        // statusReportingDelayNs.
+        mxlMonitoringHealth health;
+        // When health last changed; 0 before the first poll, while nothing has
+        // judged the flow and health says nothing.
+        uint64_t healthChangedNs;
     } mxlMonitoringFlowSnapshot;
 
     // Fills up to *count snapshots, in the order the flows were added, and
@@ -404,9 +460,10 @@ extern "C"
     // MXL_ERR_INVALID_ARG where there is no such subscription.
     mxlStatus mxlMonitoringUnsubscribe(mxlMonitoring monitoring, mxlMonitoringEventFn fn, void* user);
 
-    // Advances every condition to now and delivers the resulting events. Call
-    // from one thread, more often than recoverDelayNs; a notification is late
-    // by at most the interval between polls.
+    // Advances every condition to now, delivers the resulting events and judges
+    // every flow's health. Call from one thread, more often than
+    // recoverDelayNs; a notification or a change of health is late by at most
+    // the interval between polls.
     mxlStatus mxlMonitoringPoll(mxlMonitoring monitoring);
 
 #ifdef __cplusplus

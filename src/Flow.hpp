@@ -8,6 +8,7 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#include "mxl-monitoring/bcp008.h"
 #include "mxl-monitoring/essence.h"
 #include "mxl-monitoring/monitoring.h"
 
@@ -42,6 +43,43 @@ namespace mxl::monitoring
     };
 
     struct Monitoring;
+
+    // What judging a flow's health keeps between polls. Guarded by the flow's
+    // mutex: the polling thread judges, a retarget starts it over.
+    struct Health
+    {
+        // The counts when the current window started and when the one before
+        // did.
+        mxlMonitoringFlowSnapshot start{};
+        mxlMonitoringFlowSnapshot earlier{};
+        std::uint64_t startNs = 0;
+        bool started = false;
+
+        // The last status the stream was given: a window in which nothing was
+        // read or written does not decide it.
+        mxlMonitoringBcp008Status stream = MXL_MONITORING_BCP008_HEALTHY;
+
+        // Since when the flow is connected, and whether it has had the delay to
+        // settle since.
+        bool active = false;
+        bool settled = false;
+        std::uint64_t activeSinceNs = 0;
+
+        // For PartiallyHealthy and Unhealthy, whether the flow is at least
+        // that bad, or since when it no longer is.
+        struct Level
+        {
+            bool reported = false;
+            bool holds = false;
+            std::uint64_t leftNs = 0;
+        };
+        Level partially;
+        Level unhealthy;
+
+        // What a snapshot says.
+        mxlMonitoringHealth health = MXL_MONITORING_HEALTH_INACTIVE;
+        std::uint64_t changedNs = 0;
+    };
 
     struct Flow
     {
@@ -132,6 +170,8 @@ namespace mxl::monitoring
         std::array<Condition, MXL_MONITORING_WRITE_COUNT> writeConditions{};
         std::array<Condition, MXL_MONITORING_ESSENCE_COUNT> essenceConditions{};
 
+        Health health; // guarded by mutex
+
         mxlRational rate() const noexcept;
         std::uint64_t now() const noexcept;
         // Clock minus the media timestamp of index; the rate must be known.
@@ -140,9 +180,20 @@ namespace mxl::monitoring
         // Data moved: progress, age, and arrival latency for readers or
         // commit latency for writers.
         void data(std::uint64_t index, std::uint64_t at) noexcept;
+        // The same without the latency, for data moved but not measured.
+        void moved(std::uint64_t index, std::uint64_t at) noexcept;
+        // Everything a snapshot holds but the texts and the health.
+        void counts(mxlMonitoringFlowSnapshot& out, std::uint64_t at) const noexcept;
+        // Judges the flow's health on what was counted up to at.
+        void judge(std::uint64_t at);
+        // Starts judging over, for a flow newly connected. Called with mutex
+        // held.
+        void restartHealth() noexcept;
         void arrivalOrCommit(std::int64_t latencyNs) noexcept;
         void lose(mxlMonitoringAccess into, mxlStatus status) noexcept;
-        // Whether data moved within DeliveringWindowNs of at, while open.
+        // Whether data moved within DeliveringWindowNs of at, while open. Data
+        // later than at moved while the caller, who read the clock first, was
+        // getting here.
         bool delivering(std::uint64_t at) const noexcept;
         void describeAccess(mxlMonitoringAccess access, std::string detail);
         void describeFailure(std::string detail);
@@ -166,6 +217,8 @@ namespace mxl::monitoring
 
         std::uint64_t persistIntervalNs;
         std::uint64_t recoverDelayNs;
+        mxlMonitoringLimits limits;
+        std::uint64_t statusReportingDelayNs;
         std::uint64_t (*clock)(void*);
         void* clockUser;
 
@@ -182,6 +235,9 @@ namespace mxl::monitoring
     Flow* toFlow(mxlMonitoringFlow flow) noexcept;
     mxlMonitoringFlow toHandle(Flow* flow) noexcept;
     Monitoring* toMonitoring(mxlMonitoring monitoring) noexcept;
+
+    // Whether every limit is a share from 0 to 1.
+    bool validLimits(mxlMonitoringLimits const& limits) noexcept;
 
     // Copies text into a fixed buffer, NUL-terminated and truncated to fit.
     void copyText(std::string_view text, char* buffer, std::size_t size) noexcept;

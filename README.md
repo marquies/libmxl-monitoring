@@ -205,8 +205,9 @@ Released:
 
 Planned, in no fixed order:
 
-- **Health evaluator**: thresholds and reporting delays from a configuration
-  file, deciding a flow's health, which every exporter then exports.
+- **Health in the exporters**: the core judges each flow's health, with limits
+  and a reporting delay the media function configures, and the snapshot carries
+  it. Planned are its export by Prometheus and OTLP and the Go binding.
 - **Replication**: the source and target roles exist and the Prometheus text
   renders them with their read and write outcomes. Planned are the outcomes of
   the copy itself, which a gateway records around its own copy of a flow since

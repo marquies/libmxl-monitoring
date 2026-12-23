@@ -36,6 +36,7 @@ target_sources(mxl-monitoring
             src/Bcp008.cpp
             src/Essence.cpp
             src/Events.cpp
+            src/Health.cpp
             src/Monitoring.cpp
             src/Reader.cpp
             src/Writer.cpp

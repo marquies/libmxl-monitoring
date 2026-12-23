@@ -66,7 +66,7 @@ extern "C"
     // flow's access and delivery alone. After a restart of the process
     // counting (see mxlMonitoringBcp008Restarted) every count of current is
     // taken as counted since previous. MXL_ERR_INVALID_ARG where a snapshot
-    // is not version 2 or previous is another flow or role.
+    // is not version 2 or 3 or previous is another flow or role.
     //
     // A disconnected flow is Inactive. Otherwise, for a receiver:
     //   connection  Unhealthy while the flow is not open or delivers nothing,
@@ -90,6 +90,14 @@ extern "C"
     //               did; Healthy otherwise; UNCHANGED if nothing was written
     mxlStatus mxlMonitoringBcp008GetStatuses(mxlMonitoringFlowSnapshot const* previous, mxlMonitoringFlowSnapshot const* current,
         mxlMonitoringBcp008Statuses* statuses);
+
+    // The same, tolerating lost, late and late input up to limits, which a
+    // Node takes from the configuration of the process counting so that it
+    // judges as that process does. NULL tolerates nothing. The shares are of
+    // what was counted since previous, so a short interval makes them coarse.
+    // MXL_ERR_INVALID_ARG also for a limit outside 0 to 1.
+    mxlStatus mxlMonitoringBcp008GetStatusesWithLimits(mxlMonitoringFlowSnapshot const* previous, mxlMonitoringFlowSnapshot const* current,
+        mxlMonitoringLimits const* limits, mxlMonitoringBcp008Statuses* statuses);
 
     // Whether the process counting the flow started again between two
     // snapshots of it: any count is lower. Never within one process; a Node
@@ -123,7 +131,7 @@ extern "C"
     // permission_denied and write_error in failed commits and out_of_space
     // in failed attempts to write. A kind the flow's side does not have has
     // none, which BCP-008-01 and BCP-008-02 answer with an empty collection.
-    // MXL_ERR_INVALID_ARG where a snapshot is not version 2 or baseline is
+    // MXL_ERR_INVALID_ARG where a snapshot is not version 2 or 3 or baseline is
     // another flow or role.
     mxlStatus mxlMonitoringBcp008GetCounters(mxlMonitoringFlowSnapshot const* baseline, mxlMonitoringFlowSnapshot const* current,
         mxlMonitoringBcp008Counters which, mxlMonitoringBcp008Counter* counters, size_t* count);

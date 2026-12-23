@@ -1,13 +1,25 @@
 #include <algorithm>
+#include <cstddef>
 #include <cstring>
 #include <format>
 #include <iterator>
 #include <string>
 #include <string_view>
+#include "Flow.hpp"
 #include "mxl-monitoring/bcp008.h"
 
 namespace
 {
+    using mxl::monitoring::validLimits;
+
+    // Whether count is more than the limit tolerates of total. Compared as a
+    // share: count / total rounds to the very double a limit such as 0.29 is,
+    // where limit * total may fall just short of the count.
+    bool exceeds(std::uint64_t count, std::uint64_t total, double limit)
+    {
+        return count > 0 && static_cast<double>(count) / static_cast<double>(total) > limit;
+    }
+
     bool receiver(mxlMonitoringRole role)
     {
         return role == MXL_MONITORING_ROLE_READER || role == MXL_MONITORING_ROLE_REPLICATION_SOURCE;
@@ -21,9 +33,11 @@ namespace
         return {field, strnlen(field, N)};
     }
 
+    // Version 3 added the health at the end, which nothing here reads.
     bool valid(mxlMonitoringFlowSnapshot const* s)
     {
-        return s->version == 2 && s->size >= sizeof(mxlMonitoringFlowSnapshot);
+        return (s->version == 3 && s->size >= sizeof(mxlMonitoringFlowSnapshot)) ||
+               (s->version == 2 && s->size > offsetof(mxlMonitoringFlowSnapshot, delivering));
     }
 
     bool sameFlow(mxlMonitoringFlowSnapshot const* earlier, mxlMonitoringFlowSnapshot const& current)
@@ -90,6 +104,12 @@ namespace
             return none ? 0 : current.essence[issue] - earlier->essence[issue];
         }
 
+        // Reads that returned data, whatever they covered.
+        std::uint64_t returned() const
+        {
+            return none ? 0 : current.arrivalLatency.count - earlier->arrivalLatency.count;
+        }
+
         mxlMonitoringFlowSnapshot const* earlier;
         mxlMonitoringFlowSnapshot const& current;
         bool none = false;
@@ -146,7 +166,7 @@ namespace
     // What went wrong on the way since the earlier snapshot, worst first,
     // including failures already recovered from: the poll comes too late to
     // see them as the flow's state.
-    std::string interrupted(Delta const& delta, mxlMonitoringFlowSnapshot const& s)
+    std::string interrupted(Delta const& delta, mxlMonitoringFlowSnapshot const& s, mxlMonitoringLimits const& limits)
     {
         if (auto const losses = delta(&mxlMonitoringFlowSnapshot::accessLosses); losses > 0)
         {
@@ -162,11 +182,14 @@ namespace
             {
                 return std::format("{} failed {}", failed, plural(failed, "read", "reads"));
             }
-            if (auto const lost = delta(&mxlMonitoringFlowSnapshot::skipped) + delta.essence(MXL_MONITORING_ESSENCE_MISSING); lost > 0)
+            // A missing grain is counted as read with invalid essence.
+            auto const skipped = delta(&mxlMonitoringFlowSnapshot::skipped);
+            auto const due = delta.read(MXL_MONITORING_READ_OK) + delta.read(MXL_MONITORING_READ_INVALID_ESSENCE) + skipped;
+            if (auto const lost = skipped + delta.essence(MXL_MONITORING_ESSENCE_MISSING); exceeds(lost, due, limits.lost))
             {
                 return std::format("{} {} lost", lost, units(s, lost));
             }
-            if (auto const late = delta.read(MXL_MONITORING_READ_TOO_EARLY); late > 0)
+            if (auto const late = delta.read(MXL_MONITORING_READ_TOO_EARLY); exceeds(late, late + delta.returned(), limits.late))
             {
                 return std::format("{} late {}", late, plural(late, "read", "reads"));
             }
@@ -190,12 +213,12 @@ namespace
         return failed == 0 ? std::string{} : std::format("{} failed {}: {}", failed, plural(failed, "commit", "commits"), kinds);
     }
 
-    void connection(Delta const& delta, mxlMonitoringFlowSnapshot const& s, mxlMonitoringBcp008Statuses& out)
+    void connection(Delta const& delta, mxlMonitoringFlowSnapshot const& s, mxlMonitoringLimits const& limits, mxlMonitoringBcp008Statuses& out)
     {
         auto why = unreachable(s, receiver(s.role) ? "nothing read within the last second" : "nothing committed within the last second");
         if (why.empty())
         {
-            why = interrupted(delta, s);
+            why = interrupted(delta, s, limits);
         }
         set(out.connection, why.empty() ? MXL_MONITORING_BCP008_HEALTHY : MXL_MONITORING_BCP008_UNHEALTHY, why);
     }
@@ -237,7 +260,7 @@ namespace
         set(out.stream, read > missing ? MXL_MONITORING_BCP008_HEALTHY : MXL_MONITORING_BCP008_UNCHANGED);
     }
 
-    void senderEssence(Delta const& delta, mxlMonitoringFlowSnapshot const& s, mxlMonitoringBcp008Statuses& out)
+    void senderEssence(Delta const& delta, mxlMonitoringFlowSnapshot const& s, mxlMonitoringLimits const& limits, mxlMonitoringBcp008Statuses& out)
     {
         auto const written = delta.write(MXL_MONITORING_WRITE_OK);
         auto const invalid = delta.write(MXL_MONITORING_WRITE_INVALID_INPUT);
@@ -255,7 +278,7 @@ namespace
             }
             set(out.stream, MXL_MONITORING_BCP008_UNHEALTHY, message);
         }
-        else if (late > 0)
+        else if (exceeds(late, written + late, limits.inputLate))
         {
             // No input at all is no essence; some input in time is essence
             // with gaps.
@@ -264,7 +287,7 @@ namespace
         }
         else
         {
-            set(out.stream, written > 0 ? MXL_MONITORING_BCP008_HEALTHY : MXL_MONITORING_BCP008_UNCHANGED);
+            set(out.stream, written + late > 0 ? MXL_MONITORING_BCP008_HEALTHY : MXL_MONITORING_BCP008_UNCHANGED);
         }
     }
 
@@ -307,7 +330,14 @@ extern "C"
     mxlStatus mxlMonitoringBcp008GetStatuses(mxlMonitoringFlowSnapshot const* previous, mxlMonitoringFlowSnapshot const* current,
         mxlMonitoringBcp008Statuses* statuses)
     {
-        if (current == nullptr || !valid(current) || statuses == nullptr || statuses->version != 1 ||
+        return mxlMonitoringBcp008GetStatusesWithLimits(previous, current, nullptr, statuses);
+    }
+
+    mxlStatus mxlMonitoringBcp008GetStatusesWithLimits(mxlMonitoringFlowSnapshot const* previous, mxlMonitoringFlowSnapshot const* current,
+        mxlMonitoringLimits const* limits, mxlMonitoringBcp008Statuses* statuses)
+    {
+        auto const tolerated = limits != nullptr ? *limits : mxlMonitoringLimits{};
+        if (!validLimits(tolerated) || current == nullptr || !valid(current) || statuses == nullptr || statuses->version != 1 ||
             statuses->size < sizeof(mxlMonitoringBcp008Statuses) || !sameFlow(previous, *current))
         {
             return MXL_ERR_INVALID_ARG;
@@ -332,14 +362,14 @@ extern "C"
                 return MXL_STATUS_OK;
             }
             auto const delta = Delta{previous, s, false};
-            connection(delta, s, out);
+            connection(delta, s, tolerated, out);
             if (receiver(s.role))
             {
                 receiverStream(delta, s, out);
             }
             else
             {
-                senderEssence(delta, s, out);
+                senderEssence(delta, s, tolerated, out);
             }
             return MXL_STATUS_OK;
         }

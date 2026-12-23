@@ -23,7 +23,8 @@ values: [DESIGN.md](../DESIGN.md#exporters).
 `opens` and `accessLosses`, read/write outcome counters, essence issue counters,
 `skipped`, `stalls`, the last error (status, index, time, text),
 `formatMismatch`, three latency histograms (arrival, commit, input; 18 fixed
-buckets, 1 ms to 81.92 s), `lastIndex`, `ageNs` and `delivering`.
+buckets, 1 ms to 81.92 s), `lastIndex`, `ageNs`, `delivering`, and the flow's
+`health` with `healthChangedNs` ([DESIGN.md](../DESIGN.md#health)).
 
 **Event** (per condition change): `timeNs`, `flowId`, `role`, condition
 (`kind` + access/read/write outcome + essence issue), `phase`, last libmxl

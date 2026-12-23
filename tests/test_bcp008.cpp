@@ -3,6 +3,8 @@
 // a fault counted before the previous one has already been reported, and
 // reporting it again would hold the monitor unhealthy forever.
 
+#include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -469,4 +471,94 @@ TEST_CASE("Statuses and counters refuse what is not a snapshot of the flow", "[b
 
     auto count = std::size_t{1};
     CHECK(mxlMonitoringBcp008GetCounters(nullptr, &one, MXL_MONITORING_BCP008_LOST, nullptr, &count) == MXL_ERR_INVALID_ARG);
+}
+
+TEST_CASE("A limit tolerates a share up to and including itself", "[bcp008]")
+{
+    auto context = Context{};
+    auto const flow = context.open();
+    keepUp(context, flow, 3);
+    auto const before = context.snapshot();
+    mxlMonitoringRecordSkipped(flow, 29);
+    keepUp(context, flow, 71);
+    auto const after = context.snapshot();
+    auto const connection = [&](double lost)
+    {
+        auto const limits = mxlMonitoringLimits{.lost = lost, .late = 0, .inputLate = 0};
+        auto out = mxlMonitoringBcp008Statuses{};
+        out.version = 1;
+        out.size = sizeof(out);
+        REQUIRE(mxlMonitoringBcp008GetStatusesWithLimits(&before, &after, &limits, &out) == MXL_STATUS_OK);
+        return out.connection.status;
+    };
+    INFO("0.29 * 100 is less than 29 in doubles");
+    CHECK(connection(0.29) == MXL_MONITORING_BCP008_HEALTHY);
+    CHECK(connection(0.28) == MXL_MONITORING_BCP008_UNHEALTHY);
+    INFO("without limits nothing is tolerated");
+    CHECK(statuses(&before, after).connection.status == MXL_MONITORING_BCP008_UNHEALTHY);
+}
+
+TEST_CASE("Late reads of audio are a share of the reads, not of the samples read", "[bcp008]")
+{
+    auto context = Context{};
+    auto const flow = context.open();
+    auto const before = context.snapshot();
+    context.now += 90 * Ms; // past the grace, short of a stall
+    mxlMonitoringRecordRead(flow, MXL_ERR_OUT_OF_RANGE_TOO_EARLY, context.dueIndex() - 5, 1);
+    for (int i = 0; i < 9; ++i)
+    {
+        mxlMonitoringRecordRead(flow, MXL_STATUS_OK, context.dueIndex(), 480);
+    }
+    auto const after = context.snapshot();
+    REQUIRE(after.reads[MXL_MONITORING_READ_TOO_EARLY] == 1);
+    auto const connection = [&](double late)
+    {
+        auto const limits = mxlMonitoringLimits{.lost = 0, .late = late, .inputLate = 0};
+        auto out = mxlMonitoringBcp008Statuses{};
+        out.version = 1;
+        out.size = sizeof(out);
+        REQUIRE(mxlMonitoringBcp008GetStatusesWithLimits(&before, &after, &limits, &out) == MXL_STATUS_OK);
+        return out.connection.status;
+    };
+    CHECK(connection(0.1) == MXL_MONITORING_BCP008_HEALTHY);
+    INFO("1 of 4321 if samples counted as reads");
+    CHECK(connection(0.05) == MXL_MONITORING_BCP008_UNHEALTHY);
+}
+
+TEST_CASE("Limits outside 0 to 1 are refused", "[bcp008]")
+{
+    auto context = Context{};
+    context.open();
+    auto const s = context.snapshot();
+    auto out = mxlMonitoringBcp008Statuses{};
+    out.version = 1;
+    out.size = sizeof(out);
+    for (auto const bad : {-0.1, 1.1, std::nan("")})
+    {
+        auto const limits = mxlMonitoringLimits{.lost = 0, .late = 0, .inputLate = bad};
+        CHECK(mxlMonitoringBcp008GetStatusesWithLimits(nullptr, &s, &limits, &out) == MXL_ERR_INVALID_ARG);
+        auto config = mxlMonitoringConfig{};
+        config.version = 1;
+        config.size = sizeof(config);
+        config.limits = limits;
+        auto other = mxlMonitoring{};
+        CHECK(mxlMonitoringCreate(&config, &other) == MXL_ERR_INVALID_ARG);
+    }
+}
+
+TEST_CASE("A version 2 snapshot, from a Node built before the health, is still judged", "[bcp008]")
+{
+    auto context = Context{};
+    auto const flow = context.open();
+    keepUp(context, flow, 3);
+    auto s = context.snapshot();
+    s.version = 2;
+    s.size = offsetof(mxlMonitoringFlowSnapshot, healthChangedNs);
+    CHECK(statuses(&s, s).connection.status == MXL_MONITORING_BCP008_HEALTHY);
+    s.version = 4;
+    s.size = sizeof(s);
+    auto out = mxlMonitoringBcp008Statuses{};
+    out.version = 1;
+    out.size = sizeof(out);
+    CHECK(mxlMonitoringBcp008GetStatuses(nullptr, &s, &out) == MXL_ERR_INVALID_ARG);
 }

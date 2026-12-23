@@ -224,6 +224,7 @@ extern "C"
         for (auto* const f : flows)
         {
             Poller{*m, *f, now}.run();
+            f->judge(m->now());
         }
         return MXL_STATUS_OK;
     }
