@@ -37,7 +37,7 @@ namespace mxl::monitoring::tests
     // A context on a clock the test moves by hand, with every event kept.
     struct Context
     {
-        explicit Context(std::uint64_t start = 1'000 * Second)
+        explicit Context(std::uint64_t start = 1'000 * Second, mxlMonitoringLimits limits = {})
             : now{start}
         {
             auto config = mxlMonitoringConfig{};
@@ -47,6 +47,7 @@ namespace mxl::monitoring::tests
             config.recoverDelayNs = Second;
             config.now = [](void* user) { return *static_cast<std::uint64_t*>(user); };
             config.nowUser = &now;
+            config.limits = limits;
             REQUIRE(mxlMonitoringCreate(&config, &monitoring) == MXL_STATUS_OK);
             REQUIRE(mxlMonitoringSubscribe(monitoring,
                         [](mxlMonitoringEvent const* event, void* user) { static_cast<Context*>(user)->events.push_back(*event); },

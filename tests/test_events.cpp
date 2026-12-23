@@ -274,3 +274,27 @@ TEST_CASE("An unsubscribed callback receives no further events", "[events]")
     CHECK(context.events.size() == 2);
     CHECK(mxlMonitoringUnsubscribe(context.monitoring, fn, &other) == MXL_ERR_INVALID_ARG);
 }
+
+TEST_CASE("A failed commit is over once fills are committed, though input stays late", "[events]")
+{
+    auto context = Context{};
+    auto const flow = context.open(MXL_MONITORING_ROLE_WRITER);
+    mxlMonitoringRecordWrite(flow, MXL_ERR_UNKNOWN, context.dueIndex(), 1);
+    REQUIRE(mxlMonitoringPoll(context.monitoring) == MXL_STATUS_OK);
+    for (int i = 0; i < 30; ++i)
+    {
+        context.now += 100 * Ms;
+        mxlMonitoringRecordWriteOutcome(flow, MXL_MONITORING_WRITE_INPUT_LATE, MXL_STATUS_OK, context.dueIndex(), 1);
+        REQUIRE(mxlMonitoringPoll(context.monitoring) == MXL_STATUS_OK);
+    }
+    auto recovered = 0;
+    for (auto const& e : context.events)
+    {
+        if (e.phase == MXL_MONITORING_PHASE_RECOVERED)
+        {
+            ++recovered;
+            CHECK(e.write == MXL_MONITORING_WRITE_ERROR);
+        }
+    }
+    CHECK(recovered == 1);
+}

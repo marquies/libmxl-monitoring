@@ -150,7 +150,10 @@ namespace mxl::monitoring
                     {
                         if (w != invalid)
                         {
-                            step(flow.writeConditions[w], flow.writes[w].load(std::memory_order_acquire), ok, false, kind, w, MXL_MONITORING_ESSENCE_COUNT,
+                            // A committed fill is input late, and shows that
+                            // commits work again.
+                            auto const good = w == MXL_MONITORING_WRITE_INPUT_LATE ? ok : ok + flow.writes[MXL_MONITORING_WRITE_INPUT_LATE].load(Relaxed);
+                            step(flow.writeConditions[w], flow.writes[w].load(std::memory_order_acquire), good, false, kind, w, MXL_MONITORING_ESSENCE_COUNT,
                                 static_cast<mxlStatus>(flow.writeStatus[w].load(Relaxed)), flow.writeIndex[w].load(Relaxed));
                         }
                     }
@@ -224,6 +227,7 @@ extern "C"
         for (auto* const f : flows)
         {
             Poller{*m, *f, now}.run();
+            f->judge(m->now());
         }
         return MXL_STATUS_OK;
     }

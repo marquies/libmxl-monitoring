@@ -15,6 +15,7 @@ package "Core model (monitoring.h)" {
     formatMismatch
     arrivalLatency, commitLatency, inputLatency
     lastIndex, ageNs, delivering
+    health, healthChangedNs
   }
   class mxlMonitoringEvent <<per condition change>> {
     timeNs, flowId, role

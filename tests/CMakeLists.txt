@@ -11,6 +11,7 @@ target_sources(mxl-monitoring-tests
             test_concurrency.cpp
             test_essence.cpp
             test_events.cpp
+            test_health.cpp
             test_http.cpp
             test_prometheus.cpp
             test_reader.cpp

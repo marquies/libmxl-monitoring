@@ -409,7 +409,7 @@ TEST_CASE("Disconnecting is not an attempt to reach a flow", "[recording]")
     CHECK(s.accessFailures[MXL_MONITORING_ACCESS_DISCONNECTED] == 0);
 }
 
-TEST_CASE("The last failure's text is there without a snapshot, and layouts carry version 2", "[recording]")
+TEST_CASE("The last failure's text is there without a snapshot, and layouts carry version 3", "[recording]")
 {
     auto context = Context{};
     auto const flow = context.add();
@@ -418,5 +418,38 @@ TEST_CASE("The last failure's text is there without a snapshot, and layouts carr
     char text[MXL_MONITORING_TEXT];
     REQUIRE(mxlMonitoringGetLastErrorDetail(flow, text, sizeof(text)) == MXL_STATUS_OK);
     CHECK(std::string{text} == "cannot open flow x: status 1");
-    CHECK(context.snapshot().version == 2);
+    CHECK(context.snapshot().version == 3);
+}
+
+TEST_CASE("A fill committed for want of input is data that moved, without a commit latency", "[recording]")
+{
+    auto context = Context{};
+    auto const flow = context.open(MXL_MONITORING_ROLE_WRITER);
+    mxlMonitoringRecordWrite(flow, MXL_ERR_UNKNOWN, context.dueIndex(), 1);
+    REQUIRE(context.snapshot().access == MXL_MONITORING_ACCESS_OTHER);
+
+    mxlMonitoringRecordWriteOutcome(flow, MXL_MONITORING_WRITE_INPUT_LATE, MXL_ERR_UNKNOWN, context.dueIndex(), 1);
+    INFO("a fill that failed moved nothing");
+    CHECK_FALSE(context.snapshot().delivering);
+
+    mxlMonitoringRecordWriteOutcome(flow, MXL_MONITORING_WRITE_INPUT_LATE, MXL_STATUS_OK, context.dueIndex(), 1);
+    auto const s = context.snapshot();
+    CHECK(s.access == MXL_MONITORING_ACCESS_OPEN);
+    CHECK(s.delivering);
+    CHECK(s.lastIndex == context.dueIndex());
+    CHECK(s.writes[MXL_MONITORING_WRITE_OK] == 0);
+    INFO("the commit wrapper may have measured it already");
+    CHECK(s.commitLatency.count == 0);
+}
+
+TEST_CASE("Data recorded just after a snapshot read the clock still delivers", "[recording]")
+{
+    auto context = Context{};
+    auto const flow = context.open();
+    mxlMonitoringRecordRead(flow, MXL_STATUS_OK, context.dueIndex(), 1);
+    context.now -= 1 * Ms;
+    CHECK(context.snapshot().delivering);
+    INFO("a clock set back says nothing about data within the last second");
+    context.now -= 10 * Second;
+    CHECK_FALSE(context.snapshot().delivering);
 }

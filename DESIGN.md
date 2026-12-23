@@ -385,27 +385,41 @@ baseline from before a restart.
 
 ## Health
 
-Status: design, not implemented.
+The core judges each flow once, with the rules of the NMOS section, and puts
+the result in the snapshot. Judged from the counts instead, every dashboard
+and alert rule would decide on its own what makes a flow unhealthy, and none
+would need to agree with the IS-12 Node.
 
-The NMOS judgement reaches only an IS-12 Node. Prometheus and OTLP carry the
-counts, and every dashboard and alert rule decides on its own what makes a
-flow unhealthy. The core judges each flow once, with the rules of the NMOS
-section, and every exporter publishes that judgement.
+Status: the snapshot carries the health; the Prometheus and OTLP exporters and
+the Go binding do not publish it yet.
 
 ### Judgement
 
 A flow's health is the worst of its domain statuses, as BCP-008-01 and
-BCP-008-02 derive `overallStatus`: Inactive while the flow is disconnected, Healthy only while
-every domain is Healthy or NotUsed, and a link AllDown counts as Unhealthy.
-The domain statuses are those of `mxlMonitoringBcp008GetStatuses`; the core
-calls the same code, so a Node and an exporter never disagree on a rule.
+BCP-008-02 derive `overallStatus`: Inactive while the flow is disconnected,
+Healthy only while every domain is Healthy or NotUsed, and a link AllDown
+counts as Unhealthy. The domain statuses are those of
+`mxlMonitoringBcp008GetStatusesWithLimits`; the core calls the same code, so a
+Node and an exporter never disagree on a rule.
 
-The core judges at every poll, on the counts since the start of the current
-window: one second, the span `delivering` already uses. At the end of a
-window the current snapshot becomes the next window's start. A poll judges a
-partial window, so a fault is seen at the poll after it, not a second later.
-A domain the window does not decide, reported unchanged, keeps the status
-the core last judged for it.
+`mxlMonitoringPoll` judges, on the counts of the last one to two seconds:
+since the start of the window before the current one, a window being one
+second, the span `delivering` already uses. A fault is seen at the next poll,
+and a share is one of at least a second: judged since the start of the
+current window alone, one grain lost just after it started would be a large
+share of the few grains read by then. Where polls are further apart than a
+window, each judges what was counted since the last one. What was counted
+before the first poll belongs to the first judgement.
+
+Two cases fall short of a second: the first second after a flow is connected,
+which a reporting delay of a second or more hides, and a clock stepped
+forward, which ends a window early. A clock stepped by more than a second
+between a flow's last data and the poll also makes it look stopped, and the
+reporting delay holds that as it does any fault.
+
+A domain those counts do not decide, reported unchanged, keeps the status the
+core last judged for it. A change of target starts over from the counts at that
+moment, so the faults of the flow left do not count against the next one.
 
 ### Limits
 
@@ -413,55 +427,70 @@ The NMOS rules tolerate nothing: one lost grain or one late read makes the
 connection Unhealthy. A reader that the ring overtakes once an hour then
 flaps. Limits make some of that tolerable:
 
-| Limit | Applies to | Unit |
+| Limit | Applies to | Share of |
 | --- | --- | --- |
-| `lost` | receiver connection: skipped and missing | share of the grains or samples read in the window |
-| `late` | receiver connection: too early past the grace | share of the reads in the window |
-| `inputLate` | sender essence: input late | share of the writes in the window |
+| `lost` | receiver connection: skipped and missing | the grains or samples due: read, missing or skipped |
+| `late` | receiver connection: too early past the grace | the reads that returned data or were too early |
+| `inputLate` | sender essence: input late | the grains or samples written `ok` or `input_late` |
 
-A count at or below its limit judges as if it were zero; above it, as the
+A share at or below its limit judges as if it were zero; above it, as the
 rules say. Losses of access, stalls, failed reads and commits, out of space
-and every essence issue keep no limit: each is a fault, however rare. A share rather
-than a count per window keeps a limit independent of the rate and the window.
+and every essence issue keep no limit: each is a fault, however rare. A share
+rather than a count keeps a limit independent of the rate and the window.
+
+An `ok` read counts its samples and a too early read counts once, so the reads
+that returned data are taken from the arrival latency, which is observed once
+per read. Both need the rate, so neither counts without it.
 
 Every limit is 0 by default, which is the NMOS judgement as it is. The limits
-are a field of `mxlMonitoringConfig` for the core, and an argument of a
-variant of `mxlMonitoringBcp008GetStatuses` for a Node, so a Node judging
-with the same limits reports what the exporters report. The library reads no
-file; a media function fills them from its own configuration.
+are a field of `mxlMonitoringConfig` for the core, and an argument of
+`mxlMonitoringBcp008GetStatusesWithLimits` for a Node, so a Node judging with
+the same limits applies the same rules. The library reads no file; a media
+function fills them from its own configuration.
 
 ### Writes without input
 
 A sender that fills a gap in its input, with black, silence or a repeated
-grain, still commits a grain. Today only an `ok` write counts as data that
-moved, so a sender recording a fill as `input_late` alone stops delivering
-and its transmission turns Unhealthy; to stay delivering it records the fill
-as `ok` and as `input_late`, and a sender with no input at all then reads
-PartiallyHealthy, as if some input had arrived.
+grain, still commits a grain. An `input_late` write recorded with
+`MXL_STATUS_OK` says so, and counts as data that moved. A sender without any
+input then reads transmission Healthy, since it commits every grain, and
+essence Unhealthy, since none of them carries input; one with gaps reads
+PartiallyHealthy. The counts stay apart, so `ok` keeps meaning a grain written
+from input.
 
-An `input_late` write counts as data that moved, as `ok` does, and a sender
-records a fill as `input_late` only. A sender without input then reads
-transmission Healthy, since it commits every grain, and essence Unhealthy,
-since none of them carries input; one with gaps reads PartiallyHealthy. The
-counts stay as they are, so `ok` keeps meaning a grain written from input.
+This needs the fill recorded as `input_late` only. The writer wrappers record
+every valid commit as `ok`, so a fill committed through them and recorded as
+`input_late` too counts as both, and a sender without any input reads
+PartiallyHealthy, as if some had arrived. No commit latency is observed for
+`input_late`, which such a sender would otherwise measure twice. Counted as
+both, late input makes at most half of the writes, so an `inputLate` limit of
+0.5 or more tolerates having no input at all.
 
 ### Reporting delay
 
-BCP-008-01 and BCP-008-02 report a change to a less healthy status at once, and a change to a
-healthier one only once it has held for `statusReportingDelay`, 3 s by
-default. The core applies the same rule to the health it exports, with
-`statusReportingDelayNs` in the configuration, 0 meaning 3 s, so a dashboard sees what
-a controller sees. `mxlMonitoringBcp008GetStatuses` stays undelayed: the
-Node holds the monitor object and applies the delay itself, and a second
-delay would double it.
+BCP-008-01 and BCP-008-02 report a change to a less healthy status at once,
+and a change to a healthier one only once it has held for
+`statusReportingDelay`, 3 s by default. After activation they report Healthy
+at once and hold anything worse back for the same time, since a flow is
+expected to be unstable while it starts. The core applies both to the health,
+with `statusReportingDelayNs` in the configuration, 0 meaning 3 s; a flow
+is activated when it is first judged and when its target changes.
+Both a disconnect and a new target are reported at once, without waiting for
+a poll.
+
+Delaying the worst of the domains gives what the worst of the delayed domains
+would: either is the worst status any domain had within the delay.
+`mxlMonitoringBcp008GetStatusesWithLimits` stays undelayed: the Node holds the
+monitor object and applies the delay itself, and a second delay would double
+it.
 
 ### Export
 
 | Exporter | Form |
 | --- | --- |
-| snapshot | `health`, the delayed status, and `healthChangedNs`; snapshot version 3, which the NMOS calls accept beside version 2 |
-| Prometheus | `<prefix>_flow_health{flow,status}`, one series per status with 1 for the current one, as `flow_state` |
-| OTLP | `mxl.flow.health`, gauge, attribute `mxl.flow.health` with the status name |
+| snapshot | `health`, the delayed status, and `healthChangedNs`, 0 before the first poll; snapshot version 3, which the NMOS calls accept beside version 2 |
+| Prometheus, not implemented | `<prefix>_flow_health{flow,status}`, one series per status with 1 for the current one, as `flow_state` |
+| OTLP, not implemented | `mxl.flow.health`, gauge, attribute `mxl.flow.health` with the status name |
 | events | none: a flow turns less healthy through a condition, which emits its own event |
 
 Status names: `inactive`, `healthy`, `partially_healthy`, `unhealthy`.

@@ -95,14 +95,21 @@ namespace mxl::monitoring
 
     void Flow::data(std::uint64_t index, std::uint64_t at) noexcept
     {
-        lastIndex.store(index, Relaxed);
-        lastDataTimeNs.store(at, Relaxed);
         // Without a rate there is no media timestamp to measure against.
         if (rate().numerator > 0 && rate().denominator > 0)
         {
-            auto const ns = latency(index, at);
-            ageNs.store(ns, Relaxed);
-            arrivalOrCommit(ns);
+            arrivalOrCommit(latency(index, at));
+        }
+        moved(index, at);
+    }
+
+    void Flow::moved(std::uint64_t index, std::uint64_t at) noexcept
+    {
+        lastIndex.store(index, Relaxed);
+        lastDataTimeNs.store(at, Relaxed);
+        if (rate().numerator > 0 && rate().denominator > 0)
+        {
+            ageNs.store(latency(index, at), Relaxed);
         }
         lastProgressNs.store(at, Relaxed);
         stallCounted.store(false, Relaxed);
@@ -131,7 +138,53 @@ namespace mxl::monitoring
     bool Flow::delivering(std::uint64_t at) const noexcept
     {
         auto const last = lastDataTimeNs.load(Relaxed);
-        return access.load(Relaxed) == MXL_MONITORING_ACCESS_OPEN && last != 0 && at >= last && at - last < DeliveringWindowNs;
+        return access.load(Relaxed) == MXL_MONITORING_ACCESS_OPEN && last != 0 &&
+               (at >= last ? at - last : last - at) < DeliveringWindowNs;
+    }
+
+    void Flow::counts(mxlMonitoringFlowSnapshot& out, std::uint64_t at) const noexcept
+    {
+        out = mxlMonitoringFlowSnapshot{};
+        out.version = 3;
+        out.size = sizeof(mxlMonitoringFlowSnapshot);
+        copyText(id, out.flowId, sizeof(out.flowId));
+        out.role = role;
+        out.unit = static_cast<mxlMonitoringUnit>(unit.load(Relaxed));
+        out.format = static_cast<mxlDataFormat>(format.load(Relaxed));
+        out.rate = rate();
+        out.access = static_cast<mxlMonitoringAccess>(access.load(Relaxed));
+        for (std::size_t a = 0; a < accessFailures.size(); ++a)
+        {
+            out.accessFailures[a] = accessFailures[a].load(Relaxed);
+        }
+        out.opens = opens.load(Relaxed);
+        out.accessLosses = accessLosses.load(Relaxed);
+        // Before the reads and writes, which are counted first: a missing grain
+        // is then never seen without the read it was.
+        for (std::size_t c = 0; c < essence.size(); ++c)
+        {
+            out.essence[c] = essence[c].load(std::memory_order_acquire);
+        }
+        for (std::size_t r = 0; r < reads.size(); ++r)
+        {
+            out.reads[r] = reads[r].load(Relaxed);
+        }
+        for (std::size_t w = 0; w < writes.size(); ++w)
+        {
+            out.writes[w] = writes[w].load(Relaxed);
+        }
+        out.skipped = skipped.load(Relaxed);
+        out.stalls = stalls.load(Relaxed);
+        out.lastErrorStatus = static_cast<mxlStatus>(lastErrorStatus.load(Relaxed));
+        out.lastErrorIndex = lastErrorIndex.load(Relaxed);
+        out.lastErrorTimeNs = lastErrorTimeNs.load(Relaxed);
+        arrivalLatency.copyTo(out.arrivalLatency);
+        commitLatency.copyTo(out.commitLatency);
+        inputLatency.copyTo(out.inputLatency);
+        out.lastIndex = lastIndex.load(Relaxed);
+        out.lastDataTimeNs = lastDataTimeNs.load(Relaxed);
+        out.ageNs = ageNs.load(Relaxed);
+        out.delivering = delivering(at);
     }
 
     void Flow::describeAccess(mxlMonitoringAccess which, std::string detail)
@@ -184,6 +237,7 @@ namespace mxl::monitoring
         lastProgressNs.store(0, Relaxed);
         earlyCountedIndex.store(std::numeric_limits<std::uint64_t>::max(), Relaxed);
         access.store(target.empty() ? MXL_MONITORING_ACCESS_DISCONNECTED : MXL_MONITORING_ACCESS_STARTING, Relaxed);
+        restartHealth();
     }
 
     std::string Flow::targetId() const
@@ -207,6 +261,8 @@ namespace mxl::monitoring
     Monitoring::Monitoring(mxlMonitoringConfig const& config)
         : persistIntervalNs{config.persistIntervalNs != 0 ? config.persistIntervalNs : 60 * NsPerSecond}
         , recoverDelayNs{config.recoverDelayNs != 0 ? config.recoverDelayNs : NsPerSecond}
+        , limits{config.limits}
+        , statusReportingDelayNs{config.statusReportingDelayNs != 0 ? config.statusReportingDelayNs : 3 * NsPerSecond}
         , clock{config.now}
         , clockUser{config.nowUser}
     {}
@@ -338,7 +394,7 @@ extern "C"
 
     mxlStatus mxlMonitoringCreate(mxlMonitoringConfig const* config, mxlMonitoring* monitoring)
     {
-        if (monitoring == nullptr || (config != nullptr && (config->version != 1 || config->size < sizeof(mxlMonitoringConfig))))
+        if (monitoring == nullptr || (config != nullptr && (config->version != 1 || config->size < sizeof(mxlMonitoringConfig) || !validLimits(config->limits))))
         {
             return MXL_ERR_INVALID_ARG;
         }
@@ -744,6 +800,13 @@ extern "C"
         f->writeStatus[outcome].store(status, Relaxed);
         f->error(status, index, now);
         occur(f->writes[outcome], count);
+        // A sender may still miss input after its flow was disconnected; only a
+        // new target connects it again.
+        if (outcome == MXL_MONITORING_WRITE_INPUT_LATE && status == MXL_STATUS_OK &&
+            f->access.load(Relaxed) != MXL_MONITORING_ACCESS_DISCONNECTED)
+        {
+            f->moved(index, now);
+        }
     }
 
     void mxlMonitoringRecordWriteEssence(mxlMonitoringFlow flow, mxlMonitoringEssence issue, uint64_t index, uint64_t count)
@@ -792,50 +855,14 @@ extern "C"
         {
             auto const& f = *m->flows[i];
             auto& s = snapshots[i];
-            s = mxlMonitoringFlowSnapshot{};
-            s.version = 2;
-            s.size = sizeof(mxlMonitoringFlowSnapshot);
-            copyText(f.id, s.flowId, sizeof(s.flowId));
-            s.role = f.role;
-            s.unit = static_cast<mxlMonitoringUnit>(f.unit.load(Relaxed));
-            s.format = static_cast<mxlDataFormat>(f.format.load(Relaxed));
-            s.rate = f.rate();
-            s.access = static_cast<mxlMonitoringAccess>(f.access.load(Relaxed));
-            for (std::size_t a = 0; a < f.accessFailures.size(); ++a)
-            {
-                s.accessFailures[a] = f.accessFailures[a].load(Relaxed);
-            }
-            s.opens = f.opens.load(Relaxed);
-            s.accessLosses = f.accessLosses.load(Relaxed);
-            for (std::size_t r = 0; r < f.reads.size(); ++r)
-            {
-                s.reads[r] = f.reads[r].load(Relaxed);
-            }
-            for (std::size_t w = 0; w < f.writes.size(); ++w)
-            {
-                s.writes[w] = f.writes[w].load(Relaxed);
-            }
-            for (std::size_t c = 0; c < f.essence.size(); ++c)
-            {
-                s.essence[c] = f.essence[c].load(Relaxed);
-            }
-            s.skipped = f.skipped.load(Relaxed);
-            s.stalls = f.stalls.load(Relaxed);
-            s.lastErrorStatus = static_cast<mxlStatus>(f.lastErrorStatus.load(Relaxed));
-            s.lastErrorIndex = f.lastErrorIndex.load(Relaxed);
-            s.lastErrorTimeNs = f.lastErrorTimeNs.load(Relaxed);
-            f.arrivalLatency.copyTo(s.arrivalLatency);
-            f.commitLatency.copyTo(s.commitLatency);
-            f.inputLatency.copyTo(s.inputLatency);
-            s.lastIndex = f.lastIndex.load(Relaxed);
-            s.lastDataTimeNs = f.lastDataTimeNs.load(Relaxed);
-            s.ageNs = f.ageNs.load(Relaxed);
-            s.delivering = f.delivering(now);
+            f.counts(s, now);
             auto const flowLock = std::lock_guard{f.mutex};
             copyText(f.mediaType, s.mediaType, sizeof(s.mediaType));
             copyText(f.target, s.target, sizeof(s.target));
             copyText(f.lastErrorDetail, s.lastErrorDetail, sizeof(s.lastErrorDetail));
             copyText(f.formatMismatch, s.formatMismatch, sizeof(s.formatMismatch));
+            s.health = f.health.health;
+            s.healthChangedNs = f.health.changedNs;
         }
         *count = m->flows.size();
         return MXL_STATUS_OK;
